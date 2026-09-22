@@ -1,0 +1,100 @@
+services:
+  # ---------------------------------------------------------------------
+  # 1. Test website — single /login page, hardcoded mock credentials
+  # ---------------------------------------------------------------------
+  webapp:
+    build: ./webapp
+    container_name: webapp
+    networks: [labnet]
+    restart: unless-stopped
+    # Not published to the host — only reachable from other containers on
+    # the labnet network, on port 3000 (see webapp/server.js).
+
+  # ---------------------------------------------------------------------
+  # Bot / CAPTCHA middleware (mock "Anubis") — sits between NPMplus and
+  # the webapp, challenges suspicious clients and logs every decision.
+  # ---------------------------------------------------------------------
+  anubis-mock:
+    build: ./anubis-mock
+    container_name: anubis-mock
+    environment:
+      - ANUBIS_TARGET=http://webapp:3000
+      - ANUBIS_SECRET=change-me-anubis-secret
+      - ANUBIS_LOG_PATH=/var/log/anubis/events.log
+      - PORT=8080
+    volumes:
+      - anubis_logs:/var/log/anubis
+    depends_on: [webapp]
+    networks: [labnet]
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------
+  # 2. NPMplus — reverse proxy in front of the site, terminates 80/443
+  # ---------------------------------------------------------------------
+  npmplus:
+    image: docker.io/zoeyvid/npmplus:latest
+    container_name: npmplus
+    environment:
+      - TZ=UTC
+      - ACME_EMAIL=admin@example.com
+      - LOGROTATE=true
+    ports:
+      - "80:80"
+      - "443:443"
+      - "81:81"   # Admin UI — https://localhost:81
+    volumes:
+      - ./npmplus_data:/data
+      - npmplus_letsencrypt:/etc/letsencrypt
+    depends_on: [anubis-mock]
+    networks: [labnet]
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------
+  # CrowdSec — reads NPMplus access logs and raises brute-force decisions
+  # ---------------------------------------------------------------------
+  crowdsec:
+    image: crowdsecurity/crowdsec:latest
+    container_name: crowdsec
+    environment:
+      - COLLECTIONS=crowdsecurity/nginx
+      - GID=1000
+    volumes:
+      - ./crowdsec/acquis.yaml:/etc/crowdsec/acquis.yaml:ro
+      - ./npmplus_data:/npmplus_data:ro
+      - crowdsec_data:/var/lib/crowdsec/data
+    depends_on: [npmplus]
+    networks: [labnet]
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------
+  # 3. Data collector — normalizes NPMplus + CrowdSec + Anubis into
+  #    /output/events.json
+  # ---------------------------------------------------------------------
+  collector:
+    build: ./collector
+    container_name: collector
+    environment:
+      - NPMPLUS_LOG_DIR=/npmplus_data/logs
+      - ANUBIS_LOG_PATH=/anubis_logs/events.log
+      - CROWDSEC_CONTAINER=crowdsec
+      - OUTPUT_PATH=/output/events.json
+      - POLL_INTERVAL=10
+    volumes:
+      - ./npmplus_data:/npmplus_data:ro
+      - anubis_logs:/anubis_logs:ro
+      - ./output:/output
+      # Needed so the collector can run `cscli decisions list` inside the
+      # crowdsec container via `docker exec` (see collector/collector.py).
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on: [npmplus, crowdsec, anubis-mock]
+    networks: [labnet]
+    restart: unless-stopped
+
+networks:
+  labnet:
+    driver: bridge
+
+volumes:
+  npmplus_letsencrypt:
+  crowdsec_data:
+  anubis_logs:

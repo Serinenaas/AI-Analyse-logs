@@ -1,0 +1,11 @@
+# CrowdSec log acquisition — reads NPMplus's nginx access logs so the
+# crowdsecurity/nginx collection can score requests (probing, brute
+# force, bad user agents, etc.) and raise decisions.
+#
+# NPMplus (bind-mounted at /npmplus_data on this container, matching
+# ./npmplus_data:/data on the npmplus service) writes its logs under
+# /data/logs on its own filesystem, i.e. /npmplus_data/logs here.
+filenames:
+  - /npmplus_data/logs/*access*.log
+labels:
+  type: nginx
